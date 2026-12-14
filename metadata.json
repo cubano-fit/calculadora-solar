@@ -1,0 +1,6 @@
+{
+  "name": "HelioÁngulo — Calculadora de Inclinación Solar",
+  "description": "Calculadora precisa del ángulo ideal de inclinación y orientación para paneles solares con vista satelital de tu ubicación exacta.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
