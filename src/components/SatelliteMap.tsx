@@ -23,6 +23,7 @@ import {
 } from '../utils/solarCalculator';
 
 type MapToolMode = 'locate' | 'measure' | 'polygon';
+type BaseLayerMode = 'esri' | 'esri_alt' | 'sentinel' | 'street';
 
 interface SatelliteMapProps {
   lat: number;
@@ -52,6 +53,7 @@ export function SatelliteMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
+  const baseLayerRef = useRef<L.TileLayer | null>(null);
   const labelsLayerRef = useRef<L.TileLayer | null>(null);
   const measureLayerRef = useRef<L.LayerGroup | null>(null);
   const polygonLayerRef = useRef<L.LayerGroup | null>(null);
@@ -62,6 +64,7 @@ export function SatelliteMap({
 
   const [showLabels, setShowLabels] = useState(true);
   const [showPanelsOverlay, setShowPanelsOverlay] = useState(true);
+  const [baseLayerMode, setBaseLayerMode] = useState<BaseLayerMode>('esri');
   const [tileWarning, setTileWarning] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(18);
   const [toolMode, setToolMode] = useState<MapToolMode>('locate');
@@ -95,44 +98,25 @@ export function SatelliteMap({
   };
 
   useEffect(() => {
-    if (!containerRef.current || mapRef.current) return;
+    const el = containerRef.current;
+    if (!el || mapRef.current) return;
 
-    const map = L.map(containerRef.current, {
+    const map = L.map(el, {
       center: [lat, lng],
       zoom: 18,
       maxZoom: 20,
       minZoom: 3,
       zoomControl: false,
       attributionControl: true,
+      // Disable fadeAnimation so iOS WKWebView / Edge iPhone never leaves tiles at opacity 0
+      fadeAnimation: false,
     });
-
-    const satelliteLayer = L.tileLayer(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      {
-        maxZoom: 20,
-        maxNativeZoom: 19,
-        attribution: 'Imágenes satelitales © Esri, Maxar, Earthstar Geographics',
-      }
-    );
-
-    let tileErrors = 0;
-    satelliteLayer.on('tileerror', () => {
-      tileErrors += 1;
-      if (tileErrors >= 4) {
-        setTileWarning(true);
-      }
-    });
-    satelliteLayer.on('tileload', () => {
-      setTileWarning(false);
-    });
-
-    satelliteLayer.addTo(map);
 
     const labelsLayer = L.tileLayer(
       'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
       {
         maxZoom: 20,
-        maxNativeZoom: 19,
+        maxNativeZoom: 18,
         opacity: 0.85,
       }
     );
@@ -182,16 +166,114 @@ export function SatelliteMap({
     mapRef.current = map;
     markerRef.current = marker;
 
+    // Ensure mobile browsers (iOS Safari / Edge iPhone) paint tiles cleanly after layout settles
+    const settleTimer = window.setTimeout(() => {
+      map.invalidateSize(false);
+    }, 250);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        map.invalidateSize(false);
+      });
+      resizeObserver.observe(el);
+    }
+
     return () => {
+      window.clearTimeout(settleTimer);
+      resizeObserver?.disconnect();
       map.remove();
       mapRef.current = null;
       markerRef.current = null;
+      baseLayerRef.current = null;
       labelsLayerRef.current = null;
       measureLayerRef.current = null;
       polygonLayerRef.current = null;
       arrayLayerRef.current = null;
     };
   }, []);
+
+  // Switch or fallback base tile layer cleanly (Esri -> Esri alt -> Sentinel-2 -> Carto Street)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (baseLayerRef.current && map.hasLayer(baseLayerRef.current)) {
+      map.removeLayer(baseLayerRef.current);
+      baseLayerRef.current = null;
+    }
+
+    const layerConfigs: Record<
+      BaseLayerMode,
+      { url: string; options: L.TileLayerOptions; nextFallback: BaseLayerMode | null }
+    > = {
+      esri: {
+        url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        options: {
+          maxZoom: 20,
+          maxNativeZoom: 18,
+          attribution: 'Imágenes satelitales © Esri, Maxar, Earthstar Geographics',
+        },
+        nextFallback: 'esri_alt',
+      },
+      esri_alt: {
+        url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        options: {
+          maxZoom: 20,
+          maxNativeZoom: 18,
+          attribution: 'Imágenes satelitales © Esri, Maxar, Earthstar Geographics',
+        },
+        nextFallback: 'sentinel',
+      },
+      sentinel: {
+        url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg',
+        options: {
+          maxZoom: 20,
+          maxNativeZoom: 14,
+          attribution: 'Satélite Sentinel-2 © EOX',
+        },
+        nextFallback: 'street',
+      },
+      street: {
+        url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+        options: {
+          subdomains: 'abcd',
+          maxZoom: 20,
+          maxNativeZoom: 19,
+          attribution: 'Mapa © OpenStreetMap contributors © CARTO',
+        },
+        nextFallback: null,
+      },
+    };
+
+    const cfg = layerConfigs[baseLayerMode];
+    const layer = L.tileLayer(cfg.url, cfg.options);
+
+    let tileErrors = 0;
+    let tileLoads = 0;
+    let switched = false;
+
+    layer.on('tileload', () => {
+      tileLoads += 1;
+      setTileWarning(false);
+    });
+
+    layer.on('tileerror', () => {
+      tileErrors += 1;
+      if (tileErrors >= 4 && tileLoads === 0 && !switched) {
+        switched = true;
+        if (cfg.nextFallback) {
+          setBaseLayerMode(cfg.nextFallback);
+        } else {
+          setTileWarning(true);
+        }
+      }
+    });
+
+    layer.addTo(map);
+    layer.bringToBack();
+    baseLayerRef.current = layer;
+  }, [baseLayerMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -212,12 +294,13 @@ export function SatelliteMap({
     const map = mapRef.current;
     const labels = labelsLayerRef.current;
     if (!map || !labels) return;
-    if (showLabels && !map.hasLayer(labels)) {
+    const shouldShowLabels = showLabels && baseLayerMode !== 'street';
+    if (shouldShowLabels && !map.hasLayer(labels)) {
       labels.addTo(map);
-    } else if (!showLabels && map.hasLayer(labels)) {
+    } else if (!shouldShowLabels && map.hasLayer(labels)) {
       map.removeLayer(labels);
     }
-  }, [showLabels]);
+  }, [showLabels, baseLayerMode]);
 
   // Draw real-scale solar array polygons directly over the satellite map
   useEffect(() => {
@@ -445,6 +528,22 @@ export function SatelliteMap({
 
           <button
             type="button"
+            onClick={() =>
+              setBaseLayerMode((prev) => (prev === 'street' ? 'esri' : 'street'))
+            }
+            aria-pressed={baseLayerMode === 'street'}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              baseLayerMode === 'street'
+                ? 'border-sky-400/60 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{baseLayerMode === 'street' ? 'Ver satélite' : 'Mapa calles'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowLabels((prev) => !prev)}
             aria-pressed={showLabels}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -479,13 +578,21 @@ export function SatelliteMap({
         <div ref={containerRef} className="h-full w-full" />
 
         {tileWarning && (
-          <div className="pointer-events-none absolute inset-0 z-[400] flex flex-col items-center justify-center bg-slate-900/90 p-6 text-center text-slate-200">
-            <Compass className="mb-2 h-8 w-8 text-amber-400" aria-hidden="true" />
-            <p className="text-sm font-medium">
-              Imagen satelital temporalmente sin conexión externa
-            </p>
-            <p className="mt-1 max-w-md text-xs text-slate-400">
-              Las coordenadas exactas ({lat.toFixed(4)}, {lng.toFixed(4)}) siguen activas para calcular todos los ángulos y dibujar tu arreglo.
+          <div className="pointer-events-auto absolute right-3 top-14 z-[450] max-w-xs rounded-lg border border-amber-500/40 bg-slate-950/90 px-3 py-2 text-[11px] text-slate-200 shadow-lg backdrop-blur-sm">
+            <p className="font-medium text-amber-300">Mapa satelital bloqueado o sin red</p>
+            <p className="mt-0.5 text-slate-300">
+              Si usas Edge en iPhone, prueba tocar{' '}
+              <button
+                type="button"
+                onClick={() => {
+                  setTileWarning(false);
+                  setBaseLayerMode('street');
+                }}
+                className="underline font-semibold text-amber-300"
+              >
+                Mapa calles
+              </button>{' '}
+              o desactivar la prevención de seguimiento estricta.
             </p>
           </div>
         )}
