@@ -23,7 +23,7 @@ import {
 } from '../utils/solarCalculator';
 
 type MapToolMode = 'locate' | 'measure' | 'polygon';
-type BaseLayerMode = 'esri' | 'esri_alt' | 'sentinel' | 'street';
+type BaseLayerMode = 'esri' | 'sentinel' | 'street';
 
 interface SatelliteMapProps {
   lat: number;
@@ -113,11 +113,12 @@ export function SatelliteMap({
     });
 
     const labelsLayer = L.tileLayer(
-      'https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}{r}.png',
       {
+        subdomains: 'abcd',
         maxZoom: 20,
-        maxNativeZoom: 18,
-        opacity: 0.85,
+        maxNativeZoom: 19,
+        opacity: 0.9,
       }
     );
     labelsLayer.addTo(map);
@@ -193,7 +194,7 @@ export function SatelliteMap({
     };
   }, []);
 
-  // Switch or fallback base tile layer cleanly (Esri -> Esri alt -> Sentinel-2 -> Carto Street)
+  // Switch or fallback base tile layer cleanly (Esri -> EOX Sentinel-2 -> CARTO Street, zero API key required)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -214,19 +215,10 @@ export function SatelliteMap({
           maxNativeZoom: 18,
           attribution: 'Imágenes satelitales © Esri, Maxar, Earthstar Geographics',
         },
-        nextFallback: 'esri_alt',
-      },
-      esri_alt: {
-        url: 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-        options: {
-          maxZoom: 20,
-          maxNativeZoom: 18,
-          attribution: 'Imágenes satelitales © Esri, Maxar, Earthstar Geographics',
-        },
         nextFallback: 'sentinel',
       },
       sentinel: {
-        url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2023_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg',
+        url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/GoogleMapsCompatible/{z}/{y}/{x}.jpg',
         options: {
           maxZoom: 20,
           maxNativeZoom: 14,
@@ -250,17 +242,15 @@ export function SatelliteMap({
     const layer = L.tileLayer(cfg.url, cfg.options);
 
     let tileErrors = 0;
-    let tileLoads = 0;
     let switched = false;
 
     layer.on('tileload', () => {
-      tileLoads += 1;
       setTileWarning(false);
     });
 
     layer.on('tileerror', () => {
       tileErrors += 1;
-      if (tileErrors >= 4 && tileLoads === 0 && !switched) {
+      if (tileErrors >= 4 && !switched) {
         switched = true;
         if (cfg.nextFallback) {
           setBaseLayerMode(cfg.nextFallback);
@@ -529,17 +519,25 @@ export function SatelliteMap({
           <button
             type="button"
             onClick={() =>
-              setBaseLayerMode((prev) => (prev === 'street' ? 'esri' : 'street'))
+              setBaseLayerMode((prev) =>
+                prev === 'esri' ? 'sentinel' : prev === 'sentinel' ? 'street' : 'esri'
+              )
             }
-            aria-pressed={baseLayerMode === 'street'}
+            aria-label="Cambiar capa del mapa"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-              baseLayerMode === 'street'
+              baseLayerMode !== 'esri'
                 ? 'border-sky-400/60 bg-sky-500/15 text-sky-300'
                 : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
             }`}
           >
             <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{baseLayerMode === 'street' ? 'Ver satélite' : 'Mapa calles'}</span>
+            <span>
+              {baseLayerMode === 'esri'
+                ? 'Satélite HD'
+                : baseLayerMode === 'sentinel'
+                  ? 'Satélite libre'
+                  : 'Mapa calles'}
+            </span>
           </button>
 
           <button
