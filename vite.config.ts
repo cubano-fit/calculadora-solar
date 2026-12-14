@@ -28,6 +28,54 @@ export default defineConfig(() => {
           }
         },
       },
+      {
+        name: 'absolute-og-urls',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          let siteBase = '';
+          const ghRepo = process.env.GITHUB_REPOSITORY;
+          if (ghRepo && ghRepo.includes('/')) {
+            const [owner, repo] = ghRepo.split('/');
+            siteBase =
+              repo.toLowerCase() === `${owner.toLowerCase()}.github.io`
+                ? `https://${owner}.github.io/`
+                : `https://${owner}.github.io/${repo}/`;
+          } else if (process.env.APP_URL && /^https?:\/\//.test(process.env.APP_URL)) {
+            siteBase = `${process.env.APP_URL.replace(/\/+$/, '')}/`;
+          }
+
+          if (!siteBase) {
+            return;
+          }
+
+          const indexHtmlPath = path.resolve(__dirname, 'dist', 'index.html');
+          if (!fs.existsSync(indexHtmlPath)) {
+            return;
+          }
+
+          const rawHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+          const updatedHtml = rawHtml
+            .replace(
+              /(property="og:url"\s+content=")\.\/"/g,
+              `$1${siteBase}"`
+            )
+            .replace(
+              /((?:property="og:image"|name="twitter:image")\s+content=")\.\//g,
+              `$1${siteBase}`
+            )
+            .replace(
+              /("image":\s*")\.\//g,
+              `$1${siteBase}`
+            );
+
+          if (updatedHtml !== rawHtml) {
+            fs.writeFileSync(indexHtmlPath, updatedHtml, 'utf8');
+          }
+        },
+      },
     ],
     resolve: {
       alias: {
